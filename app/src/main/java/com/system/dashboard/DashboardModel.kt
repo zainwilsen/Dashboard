@@ -11,6 +11,17 @@ internal class DashboardModel(app: Application) : AndroidViewModel(app) {
     private val reader = HardwareReader(app, advanced)
     val hardware = MutableStateFlow(Hardware())
     val usage = MutableStateFlow(Usage())
+    val processes = MutableStateFlow<List<ProcessRow>?>(null)
+    suspend fun processLoop() {
+        try {
+            while (currentCoroutineContext().isActive) {
+                processes.value = withContext(Dispatchers.IO) {
+                    advanced.readProcesses()?.mapNotNull(::parseProcess)
+                }
+                delay(15000)
+            }
+        } finally { processes.value = null }
+    }
     suspend fun hardwareLoop() = reader.samples(hardware.value.copy(
         cpuHistory = emptyList(), temps = emptyList(), traffic = emptyList(), sensors = emptyList()
     )).flowOn(Dispatchers.IO).collect { hardware.value = it }
@@ -24,4 +35,15 @@ internal class DashboardModel(app: Application) : AndroidViewModel(app) {
             delay(30000)
         }
     }
+}
+
+internal data class ProcessRow(val pid: Int, val uid: String, val state: String, val policy: String,
+    val rss: Long?, val name: String) {
+    val background: Boolean get() = policy == "bg"
+}
+internal fun parseProcess(line: String): ProcessRow? {
+    val fields = line.trim().split(Regex("\\s+"), limit = 6)
+    if (fields.size != 6) return null
+    val pid = fields[0].toIntOrNull()?.takeIf { it > 0 } ?: return null
+    return ProcessRow(pid, fields[1], fields[2], fields[3], fields[4].toLongOrNull()?.takeIf { it >= 0 }, fields[5])
 }
