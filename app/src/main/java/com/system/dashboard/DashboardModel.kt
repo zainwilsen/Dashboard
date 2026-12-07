@@ -38,12 +38,12 @@ internal class DashboardModel(app: Application) : AndroidViewModel(app) {
 }
 
 internal data class ProcessRow(val pid: Int, val uid: String, val state: String, val policy: String,
-    val rss: Long?, val name: String) {
+    val rss: Long?, val cpuTime: String, val name: String) {
     val background: Boolean get() = policy == "bg"
 }
 internal fun parseProcess(line: String): ProcessRow? {
-    val fields = line.trim().split(Regex("\\s+"), limit = 6)
-    if (fields.size != 6) return null
+    val fields = line.trim().split(Regex("\\s+"), limit = 7)
+    if (fields.size != 7) return null
     val pid = fields[0].toIntOrNull()?.takeIf { it > 0 } ?: return null
-    return ProcessRow(pid, fields[1], fields[2], fields[3], fields[4].toLongOrNull()?.takeIf { it >= 0 }, fields[5])
+    return ProcessRow(pid, fields[1], fields[2], fields[3], fields[4].toLongOrNull()?.takeIf { it >= 0 }, fields[5], fields[6])
 }
