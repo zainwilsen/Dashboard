@@ -33,7 +33,7 @@ private val Cream = Color(0xFFF5F4EE)
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MaterialTheme { DashboardOpening(savedInstanceState == null) } }
+        setContent { MaterialTheme { DashboardOpening(savedInstanceState == null && android.animation.ValueAnimator.areAnimatorsEnabled()) } }
     }
 }
 
@@ -51,8 +51,7 @@ private fun DashboardOpening(play: Boolean) {
         }
     }
     Box(Modifier.fillMaxSize().background(Cream), contentAlignment = Alignment.Center) {
-        // Foundation only. The hardware and usage screens will replace this placeholder.
-        Text("Hello World", color = Ink)
+        DashboardScreen()
         if (opening) {
             Column(
                 Modifier.fillMaxSize().graphicsLayer { alpha = opacity.value }.background(Yellow),

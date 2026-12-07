@@ -1,0 +1,268 @@
+package com.system.dashboard
+
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.roundToInt
+
+private val paper = Color(0xfff5f4ee)
+private val ink = Color(0xff181818)
+private val blue = Color(0xff244bdc)
+private val gold = Color(0xffffdb58)
+private val orange = Color(0xffff6846)
+private val mauve = Color(0xffded6fa)
+private val green = Color(0xffc5e4a2)
+private val swatches = listOf(blue, orange, green, gold, mauve)
+private val shape = RoundedCornerShape(21.dp)
+private fun fmt(value: Double?, suffix: String, digits: Int = 1) =
+    value?.let { String.format(Locale.getDefault(), "%.${digits}f%s", it, suffix) } ?: "—"
+private fun pct(value: Double?) = fmt(value?.times(100), "%", 0)
+private fun space(bytes: Long?) = fmt(bytes?.div(1073741824.0), " GiB")
+private fun speed(rate: Double?) = if (rate != null && rate >= 1048576) fmt(rate / 1048576, " MiB/s") else fmt(rate?.div(1024), " KiB/s")
+private fun duration(ms: Long?): String {
+    if (ms == null) return "—"
+    val minutes = ms / 60000
+    return when {
+        minutes >= 60 -> "${minutes / 60}h ${minutes % 60}m"
+        minutes > 0 -> "${minutes}m"
+        else -> "${ms / 1000}s"
+    }
+}
+
+@Composable private fun Label(s: String, color: Color = ink) { Text(s, color = color, fontSize = 14.sp, lineHeight = 19.sp) }
+@Composable private fun Number(s: String, color: Color = ink) { Text(s, color = color, fontSize = 32.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold) }
+@Composable private fun Tile(title: String, bg: Color, body: @Composable ColumnScope.(Color) -> Unit) {
+    val fg = if (bg == blue || bg == ink) Color.White else ink
+    Column(Modifier.fillMaxWidth().background(bg, shape).padding(17.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Text(title, color = fg, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+        body(fg)
+    }
+}
+@Composable private fun PairTiles(first: @Composable () -> Unit, second: @Composable () -> Unit) {
+    BoxWithConstraints {
+        if (maxWidth.value >= 290 * LocalDensity.current.fontScale) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.weight(1f)) { first() }; Box(Modifier.weight(1f)) { second() }
+            }
+        } else Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { first(); second() }
+    }
+}
+@Composable private fun Bar(value: Double?, color: Color, segmented: Boolean = false) {
+    Canvas(Modifier.fillMaxWidth().height(7.dp).clip(shape)) {
+        drawRect(color.copy(alpha = .16f))
+        value?.let { drawRect(color, size = size.copy(width = size.width * it.toFloat().coerceIn(0f,1f))) }
+        if (segmented) for (i in 1..11) {
+            val x = size.width * i / 12
+            drawLine(orange, Offset(x, 0f), Offset(x, size.height), 2.dp.toPx())
+        }
+    }
+}
+@Composable private fun Trace(values: List<Double?>, color: Color, fixed: Boolean = false) {
+    if (values.none { it != null }) return
+    Canvas(Modifier.fillMaxWidth().height(39.dp)) {
+        val max = if (fixed) 1.0 else values.filterNotNull().maxOrNull() ?: 1.0
+        val min = if (!fixed && values.any { it != null && it < 0 }) values.filterNotNull().min() else 0.0
+        var previous: Offset? = null
+        values.forEachIndexed { i, v ->
+            val point = v?.let { Offset(size.width * i / (values.size - 1).coerceAtLeast(1),
+                size.height - 2f - ((it - min) / (max - min).coerceAtLeast(0.001)).toFloat() * (size.height - 4f)) }
+            if (point != null) { previous?.let { drawLine(color, it, point, 2.dp.toPx()) }; drawCircle(color, 1.5.dp.toPx(), point) }
+            previous = point
+        }
+    }
+}
+@Composable private fun Chip(s: String, active: Boolean = false, onClick: () -> Unit) {
+    Box(Modifier.clip(shape).background(if (active) gold else paper).clickable(role = Role.Button, onClick = onClick)
+        .heightIn(min = 48.dp).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) { Label(s) }
+}
+
+@Composable internal fun DashboardScreen(model: DashboardModel = viewModel()) {
+    var hardware by rememberSaveable { mutableStateOf(true) }
+    var paused by rememberSaveable { mutableStateOf(false) }
+    var days by rememberSaveable { mutableIntStateOf(1) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val mode by model.advanced.state.collectAsState()
+    LaunchedEffect(lifecycle, hardware, paused, days) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            model.advanced.start()
+            try {
+                launch { while (true) { model.advanced.refresh(); delay(4000) } }
+                if (hardware && !paused) launch { model.hardwareLoop() }
+                if (!hardware) launch { model.usageLoop(days) }
+                kotlinx.coroutines.awaitCancellation()
+            } finally { model.advanced.stop() }
+        }
+    }
+    Column(Modifier.fillMaxSize().background(paper).windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 14.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val title = @Composable { Text(buildAnnotatedString {
+                append("Dashboard"); withStyle(SpanStyle(color = orange)) { append(".") }
+            }, fontWeight = FontWeight.ExtraBold, color = ink, fontSize = 34.sp, letterSpacing = (-1.5).sp) }
+            val controls = @Composable {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (mode == Mode.CAN_REQUEST) Chip("Basic +", onClick = model.advanced::request)
+                    else Label(if (mode == Mode.ADVANCED) "Advanced" else "Basic")
+                    if (hardware) Chip(if (paused) "Resume" else "Pause") { paused = !paused }
+                }
+            }
+            if (maxWidth.value < 350 * LocalDensity.current.fontScale) Column { title(); controls() }
+            else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { title(); controls() }
+        }
+        Box(Modifier.weight(1f)) {
+            if (hardware) {
+                val h by model.hardware.collectAsState()
+                HardwarePage(h)
+            } else {
+                val u by model.usage.collectAsState()
+                UsagePage(u, days) { days = it }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp).background(ink, shape).padding(5.dp)) {
+            listOf("Hardware", "Screen time").forEachIndexed { i, s ->
+                val selected = hardware == (i == 0)
+                Box(Modifier.weight(1f).clip(shape).background(if (selected) gold else ink)
+                    .clickable(role = Role.Tab) { hardware = i == 0 }.semantics { this.selected = selected }
+                    .heightIn(min = 48.dp).padding(6.dp), contentAlignment = Alignment.Center) { Label(s, if (selected) ink else Color.White) }
+            }
+        }
+    }
+}
+
+@Composable private fun HardwarePage(h: Hardware) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
+        item { Tile("CPU", blue) { fg ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) { Number(pct(h.cpu), fg); Label(h.chip ?: "System utilization", fg) }
+                Canvas(Modifier.size(54.dp).padding(3.dp)) {
+                    val stroke = Stroke(4.dp.toPx())
+                    drawCircle(fg.copy(alpha = .25f), style = stroke)
+                    h.cpu?.let { drawArc(fg, -90f, 360f * it.toFloat(), false, style = stroke) }
+                }
+            }
+            Trace(h.cpuHistory, fg, true)
+        } }
+        item { PairTiles({ CapacityTile("RAM", gold, h.ram, false) }, { CapacityTile("Internal data volume", orange, h.disk, true) }) }
+        item { PairTiles({
+            Tile("Temperature", mauve) {
+                Number(fmt(h.battery?.temp, " °C")); Label("Battery"); Trace(h.temps, ink)
+                Label("Thermal status · ${h.thermal ?: "—"}")
+            }
+        }, {
+            Tile("Battery", green) {
+                Number(h.battery?.percent?.let { "$it%" } ?: "—"); Label(h.battery?.status ?: "—")
+                Label(fmt(h.battery?.volts, " V", 2) + " · " + fmt(h.battery?.current, " mA", 0))
+                Label("Health · ${h.battery?.health ?: "—"}")
+            }
+        }) }
+        if (h.sensors.isNotEmpty()) item { Tile("Thermal sensors", mauve) { h.sensors.forEach { Label(it) } } }
+        item { Tile("Network · ${h.connection ?: "—"}", Color.White) {
+            PairTiles({ Column { Label("Download"); Label(speed(h.down)) } }, { Column { Label("Upload"); Label(speed(h.up)) } })
+            Trace(h.traffic, blue)
+        } }
+        item { Tile("Uptime", ink) {
+            Number(duration(h.elapsed), gold)
+            val sleep = h.elapsed?.let { e -> h.awake?.let { a -> sleepMillis(e, a) } }
+            Label("Awake ${duration(h.awake)} · Deep sleep ${duration(sleep)}", Color.White)
+        } }
+        item { Tile("CPU cores · ${h.cores.size.takeIf { it > 0 } ?: "—"}", Color.White) {
+            if (h.cores.isEmpty()) Label("Unavailable")
+            h.cores.chunked(2).forEach { row ->
+                PairTiles({ CoreCell(row[0]) }, { row.getOrNull(1)?.let { CoreCell(it) } })
+            }
+        } }
+        item { Tile("Device", Color.White) { h.details.forEach { Label(it) } } }
+    }
+}
+@Composable private fun CoreCell(c: Core) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Label("CPU ${c.id} · ${when(c.online) { true -> "Online"; false -> "Offline"; null -> "—" }}")
+        Label("${pct(c.busy)} · ${fmt(c.khz?.div(1000.0), " MHz", 0)}")
+        Bar(c.busy, blue)
+    }
+}
+@Composable private fun CapacityTile(title: String, bg: Color, c: Capacity?, segmented: Boolean) {
+    Tile(title, bg) {
+        Number(pct(c?.fraction)); Bar(c?.fraction, ink, segmented)
+        Label("${space(c?.used)} used"); Label("${space(c?.available)} available"); Label("${space(c?.total)} total")
+    }
+}
+
+@Composable private fun UsagePage(u: Usage, days: Int, select: (Int) -> Unit) {
+    val context = LocalContext.current
+    var settingsMissing by remember { mutableStateOf(false) }
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
+        item { Row { Chip("Today", days == 1) { select(1) }; Chip("7 days", days == 7) { select(7) } } }
+        val totals = u.totals
+        if (totals == null) item {
+            Tile(u.state, Color.White) {
+                if (u.state == "Usage access required") Chip("Open usage access", true) {
+                    settingsMissing = runCatching { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }.isFailure
+                }
+                if (settingsMissing) Label("Usage access settings unavailable")
+            }
+        } else {
+            val observed = totals.daily.filterNotNull()
+            val total = observed.takeIf { it.isNotEmpty() }?.sum()
+            item { Tile("Screen time", blue) { fg ->
+                Number(duration(total), fg); Label(u.state, fg)
+                val max = observed.maxOrNull()?.coerceAtLeast(1) ?: 1
+                totals.daily.forEachIndexed { i, ms ->
+                    val date = Instant.ofEpochMilli(u.bounds[i]).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("EEE d"))
+                    Label("$date   ${duration(ms)}", fg); Bar(ms?.toDouble()?.div(max), fg)
+                }
+            } }
+            item { PairTiles({ Tile("App sessions", gold) { Number(totals.sessions?.toString() ?: "—") } },
+                { Tile("Apps used", green) { Number(if (total != null) u.rows.size.toString() else "—") } }) }
+            if (u.rows.isNotEmpty()) item {
+                Canvas(Modifier.fillMaxWidth().height(12.dp).clip(shape)) {
+                    val sum = u.rows.sumOf { it.duration }.toDouble()
+                    var x = 0f
+                    u.rows.forEachIndexed { i, row ->
+                        val width = (size.width * row.duration / sum).toFloat()
+                        drawRect(swatches[i % swatches.size], Offset(x, 0f), size.copy(width = width)); x += width
+                    }
+                }
+            }
+            items(u.rows.size, key = { u.rows[it].pkg }) { i ->
+                val app = u.rows[i]
+                Column(Modifier.fillMaxWidth().background(Color.White, shape).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        app.icon?.let { Image(it.asImageBitmap(), null, Modifier.size(32.dp)) }
+                        Box(Modifier.weight(1f)) { Label(app.label) }; Label(duration(app.duration))
+                    }
+                    Bar(total?.takeIf { it > 0 }?.let { app.duration.toDouble() / it }, swatches[i % swatches.size])
+                }
+            }
+        }
+    }
+}

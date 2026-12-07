@@ -4,37 +4,96 @@ on:
     branches: [main]
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 concurrency:
-  group: dashboard-release
-  cancel-in-progress: false
+  group: dashboard-main
+  cancel-in-progress: true
 jobs:
-  build:
+  validate:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - name: Install required Android SDK packages
-        run: |
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER=$(command -v sdkmanager); fi
-          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - run: gradle --no-daemon :app:lintDebug :app:assembleDebug
-      - run: |
-          cp app/build/outputs/apk/debug/app-debug.apk Dashboard.apk
+      - name: Install Android tools
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"'
+      - run: gradle --stacktrace :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
+      - name: Sign and audit installable APK
+        env:
+          KEY_B64: ${{ secrets.DASHBOARD_KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.DASHBOARD_KEY_ALIAS }}
+          STORE_PASS: ${{ secrets.DASHBOARD_STORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.DASHBOARD_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          key="$RUNNER_TEMP/dashboard.jks"
+          trap 'rm -f "$key"' EXIT
+          if [[ -z "$KEY_B64$KEY_ALIAS$STORE_PASS$KEY_PASS" ]]; then
+            export STORE_PASS=android KEY_PASS=android KEY_ALIAS=androiddebugkey
+            keytool -genkeypair -keystore "$key" -storepass:env STORE_PASS -keypass:env KEY_PASS -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            echo 'Debug-signed with a per-build key. Installing over a differently signed version requires uninstalling it first.' > signing.txt
+          else
+            : "${KEY_B64:?}" "${KEY_ALIAS:?}" "${STORE_PASS:?}" "${KEY_PASS:?}"
+            printf '%s' "$KEY_B64" | base64 -d > "$key"
+            echo 'Signed with the configured persistent release key.' > signing.txt
+          fi
+          "$tools/apksigner" sign --ks "$key" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASS --key-pass env:KEY_PASS --out Dashboard.apk app/build/outputs/apk/release/app-release-unsigned.apk
+          "$tools/apksigner" verify --verbose --print-certs Dashboard.apk
+          "$tools/aapt" dump permissions Dashboard.apk | tee permissions.txt
+          python3 .github/check_permissions.py permissions.txt
           sha256sum Dashboard.apk > Dashboard.apk.sha256
-      - name: Publish foundation APK
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          disable-animations: false
+          script: python3 .github/smoke.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: validated-apk
+          path: |
+            Dashboard.apk
+            Dashboard.apk.sha256
+            signing.txt
+  publish:
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: validated-apk
+      - name: Publish verified APK
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v0.0.2 >/dev/null 2>&1; then
-            echo "Foundation release already exists; leaving it unchanged."
-          else
-            gh release create v0.0.2 Dashboard.apk Dashboard.apk.sha256 --target "$GITHUB_SHA" --title "Dashboard v0.0.2" --notes "Approved launcher icon and native opening animation; Hello World foundation. Installable debug-signed APK."
+          set -euo pipefail
+          sha256sum -c Dashboard.apk.sha256
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          version=$(sed -n 's/.*versionName = "\([^"]*\)"/\1/p' app/build.gradle.kts)
+          test -n "$version"
+          tag="v$version"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag"; then
+            echo "::error::Tag $tag already exists"
+            exit 1
           fi
+          git tag "$tag" "$GITHUB_SHA"
+          git push origin "refs/tags/$tag"
+          gh release create "$tag" Dashboard.apk Dashboard.apk.sha256 --verify-tag --title "Dashboard $tag" --notes-file signing.txt
+          mkdir verify
+          gh release download "$tag" --dir verify --pattern 'Dashboard.apk*'
+          (cd verify && sha256sum -c Dashboard.apk.sha256)

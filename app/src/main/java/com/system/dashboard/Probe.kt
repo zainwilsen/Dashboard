@@ -1,0 +1,45 @@
+package com.system.dashboard
+
+import android.os.Bundle
+import android.os.Process
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+
+internal const val CPU_DIR = "/sys/devices/system/cpu"
+internal fun snapshot(thermal: Boolean): Bundle {
+    val data = Bundle()
+    readNode("/proc/stat", 65536)?.lineSequence()?.takeWhile { it.startsWith("cpu") }
+        ?.joinToString("\n")?.let { data.putString("ticks", it) }
+    val ids = coreIds(readNode("$CPU_DIR/present")).ifEmpty {
+        File(CPU_DIR).list().orEmpty().mapNotNull { Regex("cpu([0-9]+)").matchEntire(it)?.groupValues?.get(1)?.toIntOrNull() }.sorted()
+    }
+    data.putIntArray("ids", ids.toIntArray())
+    val online = readNode("$CPU_DIR/online")?.let(::coreIds)
+    for (id in ids) {
+        val dir = "$CPU_DIR/cpu$id"
+        readNode("$dir/cpufreq/scaling_cur_freq")?.toLongOrNull()?.takeIf { it > 0 }?.let { data.putLong("freq$id", it) }
+        online?.let { data.putBoolean("on$id", id in it) }
+    }
+    if (thermal) {
+        val lines = File("/sys/class/thermal").listFiles().orEmpty()
+            .filter { it.name.matches(Regex("thermal_zone[0-9]+")) }.take(80).mapNotNull {
+                val name = readNode("${it.path}/type") ?: return@mapNotNull null
+                val value = readNode("${it.path}/temp")?.toLongOrNull() ?: return@mapNotNull null
+                if (value !in -50000..200000) null else "$name  ${value / 1000.0} °C"
+            }
+        data.putStringArrayList("thermal", ArrayList(lines))
+    }
+    return data
+}
+
+// AIDL exposes a fixed read operation. No caller-controlled file paths or commands.
+class Probe : IProbe.Stub() {
+    private val busy = AtomicBoolean(false)
+    override fun destroy() { Process.killProcess(Process.myPid()) }
+    override fun sample(thermal: Boolean, listener: IReading) {
+        if (!busy.compareAndSet(false, true)) return
+        try { listener.receive(snapshot(thermal)) } catch (_: Exception) {
+            // Caller may already have left the dashboard.
+        } finally { busy.set(false) }
+    }
+}
