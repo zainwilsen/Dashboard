@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.os.Process
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.TimeUnit
 
 internal const val CPU_DIR = "/sys/devices/system/cpu"
 internal fun snapshot(thermal: Boolean): Bundle {
@@ -35,6 +36,28 @@ internal fun snapshot(thermal: Boolean): Bundle {
 // AIDL exposes a fixed read operation. No caller-controlled file paths or commands.
 class Probe : IProbe.Stub() {
     private val busy = AtomicBoolean(false)
+    private val processBusy = AtomicBoolean(false)
+    override fun processes(listener: IReading) {
+        if (!processBusy.compareAndSet(false, true)) return
+        val data = Bundle()
+        try {
+            val process = ProcessBuilder("/system/bin/ps", "-A", "-o", "PID,UID,STAT,PCY,RSS,NAME")
+                .redirectErrorStream(true).start()
+            try {
+                val lines = process.inputStream.bufferedReader().use { reader ->
+                    reader.lineSequence().take(4097).map { it.take(512) }.toList()
+                }
+                if (process.waitFor(1, TimeUnit.SECONDS) && process.exitValue() == 0 &&
+                    lines.firstOrNull()?.trim()?.startsWith("PID") == true && lines.size <= 4096) {
+                    data.putStringArrayList("processes", ArrayList(lines.drop(1)))
+                }
+            } finally { process.destroyForcibly() }
+        } catch (_: Exception) {
+            // Unsupported or denied by the device.
+        } finally {
+            try { listener.receive(data) } catch (_: Exception) {} finally { processBusy.set(false) }
+        }
+    }
     override fun destroy() { Process.killProcess(Process.myPid()) }
     override fun sample(thermal: Boolean, listener: IReading) {
         if (!busy.compareAndSet(false, true)) return
