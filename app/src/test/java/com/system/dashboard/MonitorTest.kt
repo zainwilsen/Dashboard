@@ -14,6 +14,18 @@ class MonitorTest {
         }
         assertFalse(thermalReading("cpu-0", 999999).contains("°C"))
     }
+    @Test fun memoryParsing() {
+        val m = parseMeminfo("MemTotal: 12000000 kB\nMemAvailable: 5000000 kB\nHugePages_Total: 0")
+        assertEquals(12000000L, m["MemTotal"])
+        assertEquals(5000000L, m["MemAvailable"])
+        assertFalse(m.containsKey("HugePages_Total"))
+        assertEquals(4096L, parseZram("10000 2000 4096 0 0"))
+        assertNull(parseZram("bad"))
+        val rows = parsePss("Total PSS by process:\n  1,024K: system_server (pid 42)\n  512K: app (pid 50 / activities)\nTotal PSS by OOM adjustment:\n  999K: ignored (pid 99)")
+        assertEquals(listOf(PssRow(42, 1024, "system_server"), PssRow(50, 512, "app")), rows)
+        assertEquals(rows.first(), decodePss("42|1024|system_server"))
+        assertNull(decodePss("bad"))
+    }
     @Test fun cpu() {
         val a = ticks("cpu 20 0 10 70 3 0 0 0 19 0\ncpu2 1 2 3 4\ncpu3 ? 2 3 4")
         val b = ticks("cpu 30 0 10 80 3 0 0 0 29 0\ncpu2 2 2 3 4")
