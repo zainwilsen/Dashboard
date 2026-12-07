@@ -258,7 +258,7 @@ private fun duration(ms: Long?): String {
                     Label("$date   ${duration(ms)}", fg); Bar(ms?.toDouble()?.div(max), fg)
                 }
             } }
-            item { PairTiles({ Tile("App sessions", gold) { Number(totals.sessions?.toString() ?: "—") } },
+            item { PairTiles({ Tile("App sessions", gold) { Number(totals.sessions?.toString() ?: "—"); if (totals.partial) Label("Observed · partial history") } },
                 { Tile("Apps used", green) { Number(if (total != null) rows.size.toString() else "—") } }) }
             if (rows.isNotEmpty()) item {
                 Canvas(Modifier.fillMaxWidth().height(12.dp).clip(shape)) {
@@ -285,7 +285,12 @@ private fun duration(ms: Long?): String {
         if (detailed && filter != "Foreground") {
             item { Tile("Recorded foreground services", mauve) {
                 Label("Today / selected period · service runtime, not screen time. May also run while an app is visible.")
-                if (u.services.isEmpty()) Label("No service intervals recorded")
+                if (u.totals == null) Label(u.state)
+                else if (u.services.isEmpty()) Label("No service intervals recorded")
+                if (u.state == "Usage access required") Chip("Open usage access", true) {
+                    settingsMissing = runCatching { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }.isFailure
+                }
+                if (settingsMissing) Label("Usage access settings unavailable")
                 u.services.entries.sortedByDescending { it.value }.take(100).forEach { (pkg, ms) ->
                     Label("${u.rows.firstOrNull { it.pkg == pkg }?.label ?: pkg} · ${duration(ms)}")
                 }
@@ -306,6 +311,7 @@ private fun duration(ms: Long?): String {
                     Tile(process.name, Color.White) {
                         Label("PID ${process.pid} · UID ${process.uid}")
                         Label("State ${process.state} · Group ${process.policy} · RSS ${process.rss?.let { "${it} KiB" } ?: "—"}")
+                        Label("CPU time ${process.cpuTime} (cumulative)")
                     }
                 }
             }
