@@ -15,3 +15,7 @@ Advanced screen time includes All, Foreground and Background views. Recorded for
 Use JDK 17, Gradle 8.9, SDK platform 35 and build tools 35.0.0. Run `gradle :app:testDebugUnitTest :app:lintRelease :app:assembleRelease`. CI signs the APK, audits its permissions and exercises it on an Android emulator before publishing Dashboard.apk and its SHA-256 checksum.
 
 Configure DASHBOARD_KEYSTORE_BASE64, DASHBOARD_KEY_ALIAS, DASHBOARD_STORE_PASSWORD and DASHBOARD_KEY_PASSWORD as GitHub Actions secrets for persistent signing. With no credentials CI uses a fresh debug key and discloses this in the release. An APK signed by a different key requires a fresh installation.
+
+## RAM Analyzer
+
+Open Analyze RAM on the Hardware tab. With Shizuku, /proc/meminfo and zram mm_stat are sampled approximately every three seconds, and a bounded dumpsys meminfo PSS snapshot approximately every thirty seconds plus collection time. Collection stops on pause, navigation or backgrounding. PSS rows are ranked by process, not summed RSS. Kernel counters overlap and are not a complete additive breakdown. Unsupported or denied counters are unavailable, not zero. No additional permissions or persistent collection are introduced.
