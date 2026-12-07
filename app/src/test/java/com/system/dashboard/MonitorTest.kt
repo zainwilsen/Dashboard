@@ -5,6 +5,15 @@ import org.junit.Test
 import java.time.*
 
 class MonitorTest {
+    @Test fun thermalUnits() {
+        assertEquals("CPU|cpu-1-4-1  42.2 °C", thermalReading("cpu-1-4-1", 42200))
+        assertEquals("Battery|batt_therm  38.497 °C", thermalReading("batt_therm", 38497))
+        for (name in listOf("vbat", "pm7550ba-ibat-lvl1", "pmxr2230-bcl-lvl1", "unknown")) {
+            assertTrue(thermalReading(name, 3986).startsWith("Unverified / electrical|"))
+            assertFalse(thermalReading(name, 3986).contains("°C"))
+        }
+        assertFalse(thermalReading("cpu-0", 999999).contains("°C"))
+    }
     @Test fun cpu() {
         val a = ticks("cpu 20 0 10 70 3 0 0 0 19 0\ncpu2 1 2 3 4\ncpu3 ? 2 3 4")
         val b = ticks("cpu 30 0 10 80 3 0 0 0 29 0\ncpu2 2 2 3 4")
