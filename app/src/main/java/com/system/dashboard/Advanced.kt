@@ -22,7 +22,7 @@ internal fun mode(alive: Boolean, granted: Boolean, bound: Boolean) = when {
 internal class Advanced(context: Context) {
     val state = MutableStateFlow(Mode.BASIC)
     private val args = Shizuku.UserServiceArgs(ComponentName(context, Probe::class.java))
-        .processNameSuffix("hardware").daemon(false).version(3)
+        .processNameSuffix("hardware").daemon(false).version(4)
     @Volatile private var remote: IProbe? = null
     private var connection: ServiceConnection? = null
     private var active = false
@@ -78,6 +78,18 @@ internal class Advanced(context: Context) {
                 override fun receive(values: Bundle) { reply.complete(values) }
             })
             withTimeoutOrNull(800) { reply.await() }
+        } catch (_: android.os.RemoteException) { null }
+        catch (_: SecurityException) { null }
+        finally { reply.cancel() }
+    }
+    suspend fun readProcesses(): List<String>? {
+        val service = remote ?: return null
+        val reply = CompletableDeferred<Bundle>()
+        return try {
+            service.processes(object : IReading.Stub() {
+                override fun receive(values: Bundle) { reply.complete(values) }
+            })
+            withTimeoutOrNull(2500) { reply.await() }?.getStringArrayList("processes")
         } catch (_: android.os.RemoteException) { null }
         catch (_: SecurityException) { null }
         finally { reply.cancel() }
