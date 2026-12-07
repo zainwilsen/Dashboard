@@ -26,9 +26,9 @@ internal fun snapshot(thermal: Boolean): Bundle {
             .filter { it.name.matches(Regex("thermal_zone[0-9]+")) }.take(80).mapNotNull {
                 val name = readNode("${it.path}/type") ?: return@mapNotNull null
                 val value = readNode("${it.path}/temp")?.toLongOrNull() ?: return@mapNotNull null
-                if (value !in -50000..200000) null else "$name  ${value / 1000.0} °C"
+                thermalReading(name, value)
             }
-        data.putStringArrayList("thermal", ArrayList(lines))
+        data.putStringArrayList("thermal", ArrayList(lines.sorted()))
     }
     return data
 }
@@ -69,3 +69,23 @@ class Probe : IProbe.Stub() {
         } finally { busy.set(false) }
     }
 }
+
+ // Vendor thermal zones can expose electrical values rather than temperatures.
+ internal fun thermalReading(name: String, raw: Long): String {
+    val n = name.lowercase(java.util.Locale.ROOT)
+    val electrical = Regex("(^|[-_])(vbat|ibat|bcl|voltage|current|soc|lvl[0-9]+)([-_]|$)")
+    val category = when {
+        electrical.containsMatchIn(n) -> null
+        n.startsWith("cpu") -> "CPU"
+        n.startsWith("gpu") -> "GPU"
+        n == "battery" || n.startsWith("batt_therm") -> "Battery"
+        n.startsWith("mdmss") || n.startsWith("modem") || n.startsWith("pa_therm") -> "Modem / radio"
+        n.startsWith("wifi_therm") -> "Wi-Fi"
+        n.contains("therm") || n.endsWith("_tz") || n.startsWith("aoss-") ||
+            n.startsWith("nsphmx-") || n == "video" -> "Other temperature"
+        else -> null
+    }
+    return if (category != null && raw in -50000..200000)
+        "$category|$name  ${raw / 1000.0} °C"
+    else "Unverified / electrical|$name  $raw (raw; unit unverified)"
+ }
