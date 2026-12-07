@@ -24,7 +24,7 @@ internal class Timeline(private val bounds: List<Long>, private val include: (St
         var cursor = maxOf(last ?: end, bounds.first())
         while (cursor < minOf(end, bounds.last()) && day < daily.size) {
             val next = minOf(end, bounds[day + 1])
-            if (next > cursor && (screen == false || locked || active.isNotEmpty())) {
+            if (next > cursor && (screen != null || locked || active.isNotEmpty())) {
                 observed[day] = true
                 if (screen != false && !locked && active.isNotEmpty()) {
                     val duration = next - cursor
