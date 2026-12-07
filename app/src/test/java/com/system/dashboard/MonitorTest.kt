@@ -29,16 +29,48 @@ class MonitorTest {
         val t = Timeline(listOf(100,200,300))
         t.accept(Event(90,Kind.ENTER,"a","1")); t.accept(Event(150,Kind.ENTER,"b","2"))
         t.accept(Event(190,Kind.OFF)); t.accept(Event(220,Kind.ON))
+        t.accept(Event(220,Kind.ENTER,"a","1")); t.accept(Event(220,Kind.ENTER,"b","2"))
         t.accept(Event(240,Kind.LEAVE,"a","1")); t.accept(Event(250,Kind.LEAVE,"b","2"))
         val r = t.finish()
         assertEquals(listOf(90L,30L), r.daily)
-        assertEquals(mapOf("a" to 110L,"b" to 70L), r.apps); assertEquals(1,r.sessions)
+        assertEquals(mapOf("a" to 110L,"b" to 70L), r.apps); assertEquals(3,r.sessions)
     }
     @Test fun missingAndReboot() {
         val t = Timeline(listOf(10,100))
         t.accept(Event(11,Kind.LEAVE,"unknown")); t.accept(Event(20,Kind.ENTER,"a"))
         t.accept(Event(80,Kind.RESET,activity="boot"))
-        val r = t.finish(); assertNull(r.sessions); assertEquals(listOf(null),r.daily)
+        val r = t.finish(); assertNull(r.sessions); assertTrue(r.partial); assertEquals(listOf(null),r.daily)
+    }
+    @Test fun stoppedLauncherDoesNotCarryIntoToday() {
+        val t = Timeline(listOf(100, 200))
+        t.accept(Event(20, Kind.ENTER, "launcher", "home"))
+        t.accept(Event(70, Kind.STOP, "launcher", "home"))
+        t.accept(Event(120, Kind.ENTER, "video", "main"))
+        t.accept(Event(150, Kind.LEAVE, "video", "main"))
+        assertEquals(mapOf("video" to 30L), t.finish().apps)
+    }
+    @Test fun lockAndNormalFilter() {
+        val t = Timeline(listOf(100, 200)) { it != "launcher" }
+        t.accept(Event(100, Kind.ON))
+        t.accept(Event(105, Kind.ENTER, "launcher"))
+        t.accept(Event(110, Kind.ENTER, "video"))
+        t.accept(Event(130, Kind.LOCK))
+        t.accept(Event(150, Kind.UNLOCK))
+        t.accept(Event(160, Kind.ENTER, "video"))
+        t.accept(Event(170, Kind.STOP, "video"))
+        val result = t.finish()
+        assertEquals(listOf(30L), result.daily)
+        assertEquals(mapOf("video" to 30L), result.apps)
+        assertEquals(2, result.sessions)
+    }
+    @Test fun processParsing() {
+        val p = parseProcess("123 10001 S bg 2048 00:00:03 com.example:worker")!!
+        assertEquals(123, p.pid)
+        assertTrue(p.background)
+        assertEquals(2048L, p.rss)
+        assertEquals("00:00:03", p.cpuTime)
+        assertNull(parseProcess("invalid"))
+        assertFalse(parseProcess("124 10001 S fg 0 00:00:00 system")!!.background)
     }
     @Test fun calendarDays() {
         val zone = ZoneId.of("America/New_York")
