@@ -61,6 +61,47 @@ class Probe : IProbe.Stub() {
             try { listener.receive(data) } catch (_: Exception) {} finally { processBusy.set(false) }
         }
     }
+    private val memoryBusy = AtomicBoolean(false)
+    override fun memory(detailed: Boolean, listener: IReading) {
+        if (!memoryBusy.compareAndSet(false, true)) return
+        val data = Bundle()
+        try {
+            readNode("/proc/meminfo", 65536)?.let { data.putString("meminfo", it) }
+            val zram = File("/sys/block").listFiles().orEmpty()
+                .filter { it.name.matches(Regex("zram[0-9]+")) }.take(32)
+                .mapNotNull { readNode("${it.path}/mm_stat") }
+            if (zram.isNotEmpty()) data.putStringArrayList("zram", ArrayList(zram))
+            if (detailed) {
+                val process = ProcessBuilder("/system/bin/dumpsys", "-t", "8", "meminfo")
+                    .redirectErrorStream(true).start()
+                val watchdog = Thread {
+                    try { Thread.sleep(10000); process.destroyForcibly() } catch (_: InterruptedException) {}
+                }.apply { isDaemon = true; start() }
+                try {
+                    val output = process.inputStream.bufferedReader().use { reader ->
+                        val buffer = CharArray(4096)
+                        val result = StringBuilder()
+                        while (result.length < 524288) {
+                            val count = reader.read(buffer)
+                            if (count < 0) break
+                            result.append(buffer, 0, count)
+                        }
+                        result.toString()
+                    }
+                    if (process.waitFor(1, TimeUnit.SECONDS) && process.exitValue() == 0 && output.length < 524288) {
+                        val rows = parsePss(output)
+                        if (rows.isNotEmpty()) data.putStringArrayList("pss", ArrayList(rows.take(1500).map {
+                            "${it.pid}|${it.kib}|${it.name.take(160)}"
+                        }))
+                    }
+                } finally { watchdog.interrupt(); process.destroyForcibly() }
+            }
+        } catch (_: Exception) {
+            // Vendor permissions or unavailable counters.
+        } finally {
+            try { listener.receive(data) } catch (_: Exception) {} finally { memoryBusy.set(false) }
+        }
+    }
     override fun destroy() { Process.killProcess(Process.myPid()) }
     override fun sample(thermal: Boolean, listener: IReading) {
         if (!busy.compareAndSet(false, true)) return
