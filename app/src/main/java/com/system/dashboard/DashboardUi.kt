@@ -193,7 +193,15 @@ private fun duration(ms: Long?): String {
                 Label("Health · ${h.battery?.health ?: "—"}")
             }
         }) }
-        if (h.sensors.isNotEmpty()) item { Tile("Thermal sensors", mauve) { h.sensors.forEach { Label(it) } } }
+        if (h.sensors.isNotEmpty()) item { Tile("Thermal sensors", mauve) {
+            val grouped = h.sensors.groupBy { it.substringBefore('|', "Unverified / electrical") }
+            listOf("CPU", "GPU", "Battery", "Modem / radio", "Wi-Fi", "Other temperature", "Unverified / electrical").forEach { category ->
+                grouped[category]?.let { readings ->
+                    Text(category, color = ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    readings.forEach { Label(it.substringAfter('|')) }
+                }
+            }
+        } }
         item { Tile("Network · ${h.connection ?: "—"}", Color.White) {
             PairTiles({ Column { Label("Download"); Label(speed(h.down)) } }, { Column { Label("Upload"); Label(speed(h.up)) } })
             Trace(h.traffic, blue)
