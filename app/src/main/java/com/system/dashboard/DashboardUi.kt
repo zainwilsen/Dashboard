@@ -110,6 +110,8 @@ private fun duration(ms: Long?): String {
     var hardware by rememberSaveable { mutableStateOf(true) }
     var paused by rememberSaveable { mutableStateOf(false) }
     var days by rememberSaveable { mutableIntStateOf(1) }
+    var detailed by rememberSaveable { mutableStateOf(false) }
+    var filter by rememberSaveable { mutableStateOf("All") }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val mode by model.advanced.state.collectAsState()
     LaunchedEffect(lifecycle, hardware, paused, days) {
@@ -121,6 +123,11 @@ private fun duration(ms: Long?): String {
                 if (!hardware) launch { model.usageLoop(days) }
                 kotlinx.coroutines.awaitCancellation()
             } finally { model.advanced.stop() }
+        }
+    }
+    LaunchedEffect(lifecycle, hardware, detailed, filter, mode) {
+        if (!hardware && detailed && filter != "Foreground" && mode == Mode.ADVANCED) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { model.processLoop() }
         }
     }
     Column(Modifier.fillMaxSize().background(paper).windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 14.dp)) {
@@ -144,7 +151,9 @@ private fun duration(ms: Long?): String {
                 HardwarePage(h)
             } else {
                 val u by model.usage.collectAsState()
-                UsagePage(u, days) { days = it }
+                val processes by model.processes.collectAsState()
+                UsagePage(u, days, { days = it }, detailed, { detailed = it }, filter, { filter = it },
+                    processes, mode, model.advanced::request)
             }
         }
         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp).background(ink, shape).padding(5.dp)) {
@@ -217,12 +226,20 @@ private fun duration(ms: Long?): String {
     }
 }
 
-@Composable private fun UsagePage(u: Usage, days: Int, select: (Int) -> Unit) {
+@Composable private fun UsagePage(u: Usage, days: Int, select: (Int) -> Unit,
+    detailed: Boolean, setDetailed: (Boolean) -> Unit, filter: String, setFilter: (String) -> Unit,
+    processes: List<ProcessRow>?, mode: Mode, request: () -> Unit) {
     val context = LocalContext.current
     var settingsMissing by remember { mutableStateOf(false) }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
         item { Row { Chip("Today", days == 1) { select(1) }; Chip("7 days", days == 7) { select(7) } } }
-        val totals = u.totals
+        item { Row { Chip("Normal", !detailed) { setDetailed(false) }; Chip("Advanced", detailed) { setDetailed(true) } } }
+        if (detailed) item { Row(Modifier.horizontalScroll(rememberScrollState())) {
+            listOf("All", "Foreground", "Background").forEach { value -> Chip(value, filter == value) { setFilter(value) } }
+        } }
+        val totals = if (detailed) u.totals else u.normal
+        val rows = if (detailed) u.rows else u.rows.filter { it.pkg in (totals?.apps ?: emptyMap()) }
+        if (!detailed || filter != "Background") {
         if (totals == null) item {
             Tile(u.state, Color.White) {
                 if (u.state == "Usage access required") Chip("Open usage access", true) {
@@ -234,7 +251,7 @@ private fun duration(ms: Long?): String {
             val observed = totals.daily.filterNotNull()
             val total = observed.takeIf { it.isNotEmpty() }?.sum()
             item { Tile("Screen time", blue) { fg ->
-                Number(duration(total), fg); Label(u.state, fg)
+                Number(duration(total), fg); Label(if (detailed) u.state else "User-facing app usage (estimated)", fg)
                 val max = observed.maxOrNull()?.coerceAtLeast(1) ?: 1
                 totals.daily.forEachIndexed { i, ms ->
                     val date = Instant.ofEpochMilli(u.bounds[i]).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("EEE d"))
@@ -242,25 +259,54 @@ private fun duration(ms: Long?): String {
                 }
             } }
             item { PairTiles({ Tile("App sessions", gold) { Number(totals.sessions?.toString() ?: "—") } },
-                { Tile("Apps used", green) { Number(if (total != null) u.rows.size.toString() else "—") } }) }
-            if (u.rows.isNotEmpty()) item {
+                { Tile("Apps used", green) { Number(if (total != null) rows.size.toString() else "—") } }) }
+            if (rows.isNotEmpty()) item {
                 Canvas(Modifier.fillMaxWidth().height(12.dp).clip(shape)) {
-                    val sum = u.rows.sumOf { it.duration }.toDouble()
+                    val sum = rows.sumOf { it.duration }.toDouble()
                     var x = 0f
-                    u.rows.forEachIndexed { i, row ->
+                    rows.forEachIndexed { i, row ->
                         val width = (size.width * row.duration / sum).toFloat()
                         drawRect(swatches[i % swatches.size], Offset(x, 0f), size.copy(width = width)); x += width
                     }
                 }
             }
-            items(u.rows.size, key = { u.rows[it].pkg }) { i ->
-                val app = u.rows[i]
+            items(rows.size, key = { rows[it].pkg }) { i ->
+                val app = rows[i]
                 Column(Modifier.fillMaxWidth().background(Color.White, shape).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         app.icon?.let { Image(it.asImageBitmap(), null, Modifier.size(32.dp)) }
                         Box(Modifier.weight(1f)) { Label(app.label) }; Label(duration(app.duration))
                     }
                     Bar(total?.takeIf { it > 0 }?.let { app.duration.toDouble() / it }, swatches[i % swatches.size])
+                }
+            }
+        }
+        }
+        if (detailed && filter != "Foreground") {
+            item { Tile("Recorded foreground services", mauve) {
+                Label("Today / selected period · service runtime, not screen time. May also run while an app is visible.")
+                if (u.services.isEmpty()) Label("No service intervals recorded")
+                u.services.entries.sortedByDescending { it.value }.take(100).forEach { (pkg, ms) ->
+                    Label("${u.rows.firstOrNull { it.pkg == pkg }?.label ?: pkg} · ${duration(ms)}")
+                }
+            } }
+            item { Tile("Live processes", ink) { fg ->
+                Label("Current snapshot · refreshes every 15 seconds", fg)
+                Label("Background filter uses Android's bg scheduling group. Sleeping or cached processes are not necessarily working.", fg)
+                when {
+                    mode == Mode.CAN_REQUEST -> Chip("Allow Shizuku", true, request)
+                    mode != Mode.ADVANCED -> Label("Start Shizuku for device process visibility", fg)
+                    processes == null -> Label("Waiting for snapshot or unavailable", fg)
+                    else -> Number(processes.count { filter != "Background" || it.background }.toString(), gold)
+                }
+            } }
+            if (mode == Mode.ADVANCED && processes != null) {
+                val visible = processes.filter { filter != "Background" || it.background }.sortedBy { it.name }
+                items(visible, key = { "process-${it.pid}" }) { process ->
+                    Tile(process.name, Color.White) {
+                        Label("PID ${process.pid} · UID ${process.uid}")
+                        Label("State ${process.state} · Group ${process.policy} · RSS ${process.rss?.let { "${it} KiB" } ?: "—"}")
+                    }
                 }
             }
         }
