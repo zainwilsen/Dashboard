@@ -41,8 +41,11 @@ class Probe : IProbe.Stub() {
         if (!processBusy.compareAndSet(false, true)) return
         val data = Bundle()
         try {
-            val process = ProcessBuilder("/system/bin/ps", "-A", "-o", "PID,UID,STAT,PCY,RSS,NAME")
+            val process = ProcessBuilder("/system/bin/ps", "-A", "-o", "PID,UID,STAT,PCY,RSS,TIME,NAME")
                 .redirectErrorStream(true).start()
+            val watchdog = Thread {
+                try { Thread.sleep(2000); process.destroyForcibly() } catch (_: InterruptedException) {}
+            }.apply { isDaemon = true; start() }
             try {
                 val lines = process.inputStream.bufferedReader().use { reader ->
                     reader.lineSequence().take(4097).map { it.take(512) }.toList()
@@ -51,7 +54,7 @@ class Probe : IProbe.Stub() {
                     lines.firstOrNull()?.trim()?.startsWith("PID") == true && lines.size <= 4096) {
                     data.putStringArrayList("processes", ArrayList(lines.drop(1)))
                 }
-            } finally { process.destroyForcibly() }
+            } finally { watchdog.interrupt(); process.destroyForcibly() }
         } catch (_: Exception) {
             // Unsupported or denied by the device.
         } finally {
