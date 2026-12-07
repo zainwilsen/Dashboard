@@ -15,7 +15,7 @@ import kotlinx.coroutines.ensureActive
 import java.time.ZoneId
 
 internal data class AppUse(val pkg: String, val label: String, val icon: Bitmap?, val duration: Long)
-internal data class Usage(val state: String = "Loading…", val totals: Totals? = null, val rows: List<AppUse> = emptyList(), val bounds: List<Long> = emptyList(), val normal: Totals? = null)
+internal data class Usage(val state: String = "Loading…", val totals: Totals? = null, val rows: List<AppUse> = emptyList(), val bounds: List<Long> = emptyList(), val normal: Totals? = null, val services: Map<String, Long> = emptyMap())
 @Suppress("DEPRECATION")
 internal fun hasUsage(c: Context): Boolean {
     val ops = c.getSystemService(AppOpsManager::class.java)
@@ -34,7 +34,11 @@ internal suspend fun readUsage(c: Context, days: Int): Usage {
         .map { it.activityInfo.packageName }.toSet()
     val normal = Timeline(bounds) { it in launchable && it !in homes &&
         it != "com.android.systemui" && it != "miui.systemui.plugin" }
-    fun accept(e: Event) { timeline.accept(e); normal.accept(e) }
+    val services = Timeline(bounds)
+    fun accept(e: Event) {
+        timeline.accept(e); normal.accept(e)
+        if (e.kind == Kind.RESET) services.accept(e)
+    }
     val mgr = c.getSystemService(UsageStatsManager::class.java)
     val boot = now - SystemClock.elapsedRealtime()
     var crossedBoot = false
@@ -49,6 +53,11 @@ internal suspend fun readUsage(c: Context, days: Int): Usage {
             events.getNextEvent(event)
             if (!crossedBoot && event.timeStamp >= boot) {
                 accept(Event(boot, Kind.RESET, activity = "boot")); crossedBoot = true
+            }
+            if (event.eventType == 19 || event.eventType == 20) {
+                services.accept(Event(event.timeStamp, if (event.eventType == 19) Kind.ENTER else Kind.LEAVE,
+                    event.packageName.orEmpty(), event.className.orEmpty()))
+                continue
             }
             val kind = when (event.eventType) {
                 1 -> Kind.ENTER
@@ -75,5 +84,5 @@ internal suspend fun readUsage(c: Context, days: Int): Usage {
         AppUse(pkg, info?.let { runCatching { pm.getApplicationLabel(it).toString() }.getOrNull() } ?: pkg,
             info?.let { runCatching { pm.getApplicationIcon(it).toBitmap(64, 64) }.getOrNull() }, duration)
     }
-    return Usage(if (totals.daily.all { it == null }) "No usable history" else "Recorded foreground time", totals, rows, bounds, normalTotals)
+    return Usage(if (totals.daily.all { it == null }) "No usable history" else "Recorded foreground time", totals, rows, bounds, normalTotals, services.finish().apps)
 }
