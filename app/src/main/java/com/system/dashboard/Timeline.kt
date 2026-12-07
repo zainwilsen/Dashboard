@@ -5,7 +5,7 @@ import java.time.ZoneId
 
 internal enum class Kind { ENTER, LEAVE, STOP, ON, OFF, LOCK, UNLOCK, RESET }
 internal data class Event(val time: Long, val kind: Kind, val pkg: String = "", val activity: String = "")
-internal data class Totals(val daily: List<Long?>, val apps: Map<String, Long>, val sessions: Int?, val active: Set<String> = emptySet())
+internal data class Totals(val daily: List<Long?>, val apps: Map<String, Long>, val sessions: Int?, val active: Set<String> = emptySet(), val partial: Boolean = false)
 
 // Each interval is charged once to the device and once per distinct resumed app.
 internal class Timeline(private val bounds: List<Long>, private val include: (String) -> Boolean = { true }) {
@@ -70,8 +70,8 @@ internal class Timeline(private val bounds: List<Long>, private val include: (St
     fun finish(): Totals {
         advance(bounds.last())
         return Totals(daily.mapIndexed { i, value -> value.takeIf { observed[i] } }, apps.toMap(),
-            sessions.takeIf { !incomplete && observed.any { it } },
-            if (screen != false && !locked) active.keys.toSet() else emptySet())
+            sessions.takeIf { observed.any { it } },
+            if (screen != false && !locked) active.keys.toSet() else emptySet(), incomplete)
     }
 }
 
