@@ -108,6 +108,7 @@ private fun duration(ms: Long?): String {
 
 @Composable internal fun DashboardScreen(model: DashboardModel = viewModel()) {
     var hardware by rememberSaveable { mutableStateOf(true) }
+    var analyzer by rememberSaveable { mutableStateOf(false) }
     var paused by rememberSaveable { mutableStateOf(false) }
     var days by rememberSaveable { mutableIntStateOf(1) }
     var detailed by rememberSaveable { mutableStateOf(false) }
@@ -130,6 +131,12 @@ private fun duration(ms: Long?): String {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { model.processLoop() }
         }
     }
+    LaunchedEffect(lifecycle, hardware, analyzer, paused, mode) {
+        if (hardware && analyzer && !paused && mode == Mode.ADVANCED) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { model.memoryLoop() }
+        }
+    }
+    androidx.activity.compose.BackHandler(enabled = hardware && analyzer) { analyzer = false }
     Column(Modifier.fillMaxSize().background(paper).windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 14.dp)) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val title = @Composable { Text(buildAnnotatedString {
@@ -148,7 +155,10 @@ private fun duration(ms: Long?): String {
         Box(Modifier.weight(1f)) {
             if (hardware) {
                 val h by model.hardware.collectAsState()
-                HardwarePage(h)
+                if (analyzer) {
+                    val memory by model.memory.collectAsState()
+                    MemoryPage(h, memory, mode, paused, model.advanced::request) { analyzer = false }
+                } else HardwarePage(h) { analyzer = true }
             } else {
                 val u by model.usage.collectAsState()
                 val processes by model.processes.collectAsState()
@@ -160,14 +170,14 @@ private fun duration(ms: Long?): String {
             listOf("Hardware", "Screen time").forEachIndexed { i, s ->
                 val selected = hardware == (i == 0)
                 Box(Modifier.weight(1f).clip(shape).background(if (selected) gold else ink)
-                    .clickable(role = Role.Tab) { hardware = i == 0 }.semantics { this.selected = selected }
+                    .clickable(role = Role.Tab) { hardware = i == 0; analyzer = false }.semantics { this.selected = selected }
                     .heightIn(min = 48.dp).padding(6.dp), contentAlignment = Alignment.Center) { Label(s, if (selected) ink else Color.White) }
             }
         }
     }
 }
 
-@Composable private fun HardwarePage(h: Hardware) {
+@Composable private fun HardwarePage(h: Hardware, openMemory: () -> Unit) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
         item { Tile("CPU", blue) { fg ->
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -180,7 +190,7 @@ private fun duration(ms: Long?): String {
             }
             Trace(h.cpuHistory, fg, true)
         } }
-        item { PairTiles({ CapacityTile("RAM", gold, h.ram, false) }, { CapacityTile("Internal data volume", orange, h.disk, true) }) }
+        item { PairTiles({ CapacityTile("RAM", gold, h.ram, false, openMemory) }, { CapacityTile("Internal data volume", orange, h.disk, true) }) }
         item { PairTiles({
             Tile("Temperature", mauve) {
                 Number(fmt(h.battery?.temp, " °C")); Label("Battery"); Trace(h.temps, ink)
@@ -227,10 +237,11 @@ private fun duration(ms: Long?): String {
         Bar(c.busy, blue)
     }
 }
-@Composable private fun CapacityTile(title: String, bg: Color, c: Capacity?, segmented: Boolean) {
+@Composable private fun CapacityTile(title: String, bg: Color, c: Capacity?, segmented: Boolean, open: (() -> Unit)? = null) {
     Tile(title, bg) {
         Number(pct(c?.fraction)); Bar(c?.fraction, ink, segmented)
         Label("${space(c?.used)} used"); Label("${space(c?.available)} available"); Label("${space(c?.total)} total")
+        if (open != null) Chip("Analyze RAM", true, open)
     }
 }
 
@@ -322,6 +333,63 @@ private fun duration(ms: Long?): String {
                         Label("CPU time ${process.cpuTime} (cumulative)")
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable private fun MemoryPage(h: Hardware, memory: MemoryView, mode: Mode, paused: Boolean,
+    request: () -> Unit, back: () -> Unit) {
+    fun kib(value: Long?) = fmt(value?.div(1024.0), " MiB")
+    val m = memory.mem
+    val total = m["MemTotal"]
+    val available = m["MemAvailable"]
+    val used = if (total != null && available != null && available in 0..total) total - available else null
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
+        item { Chip("Back to hardware", onClick = back) }
+        item { Tile("RAM Analyzer", gold) {
+            Number(pct(if (used != null && total != null && total > 0) used.toDouble() / total else h.ram?.fraction))
+            Label("Used estimate · ${if (used != null) kib(used) else space(h.ram?.used)}")
+            Label("Available · ${if (available != null) kib(available) else space(h.ram?.available)}")
+            Label("Usable total · ${if (total != null) kib(total) else space(h.ram?.total)}")
+            Label(if (paused) "Paused · resume to sample" else "Kernel counters · approximately every 3 seconds")
+            if (mode == Mode.CAN_REQUEST) Chip("Allow Shizuku", true, request)
+            else if (mode != Mode.ADVANCED) Label("Start Shizuku for detailed memory")
+        } }
+        item { Tile("System memory", Color.White) {
+            val fields = listOf("MemFree" to "Completely free", "Cached" to "Page cache",
+                "Buffers" to "Buffers", "Shmem" to "Shared memory", "Slab" to "Kernel slab",
+                "SReclaimable" to "Reclaimable slab", "SUnreclaim" to "Unreclaimable slab",
+                "KernelStack" to "Kernel stacks", "PageTables" to "Page tables",
+                "Unevictable" to "Unevictable", "CmaTotal" to "CMA total", "CmaFree" to "CMA free",
+                "SwapTotal" to "Swap capacity", "SwapFree" to "Swap free")
+            fields.forEach { (key, label) ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Label(label); Label(kib(m[key]))
+                }
+            }
+            val swap = m["SwapTotal"]?.let { t -> m["SwapFree"]?.takeIf { it in 0..t }?.let { t - it } }
+            Label("Swap used · ${kib(swap)}")
+            Label("ZRAM physical allocation · ${fmt(memory.zramBytes?.div(1048576.0), " MiB")}")
+            Label("Counters overlap. Swap capacity is not physical RAM. Do not add these rows.")
+        } }
+        item { Tile("Memory by process · PSS", blue) { fg ->
+            Label("Proportional shared memory; not RSS. Refreshes about every 30 seconds plus collection time.", fg)
+            val rows = memory.pss
+            if (rows == null) Label("Awaiting snapshot or unavailable", fg)
+            else {
+                Number(kib(rows.sumOf { it.kib }), fg)
+                Label("${rows.size} reported processes · sum of listed PSS", fg)
+                memory.pssAt?.let { Label("Sampled " + java.text.DateFormat.getTimeInstance().format(java.util.Date(it)), fg) }
+            }
+            Label("PSS excludes some kernel/device allocations and may include swapped pages depending on Android version. Not a complete RAM ledger.", fg)
+        } }
+        val rows = memory.pss.orEmpty()
+        val max = rows.firstOrNull()?.kib?.coerceAtLeast(1) ?: 1
+        items(rows, key = { it.pid }) { row ->
+            Tile(row.name, Color.White) {
+                Label("PID ${row.pid} · ${kib(row.kib)} PSS")
+                Bar(row.kib.toDouble() / max, blue)
             }
         }
     }
