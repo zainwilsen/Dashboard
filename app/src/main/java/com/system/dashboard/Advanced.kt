@@ -22,7 +22,7 @@ internal fun mode(alive: Boolean, granted: Boolean, bound: Boolean) = when {
 internal class Advanced(context: Context) {
     val state = MutableStateFlow(Mode.BASIC)
     private val args = Shizuku.UserServiceArgs(ComponentName(context, Probe::class.java))
-        .processNameSuffix("hardware").daemon(false).version(4)
+        .processNameSuffix("hardware").daemon(false).version(5)
     @Volatile private var remote: IProbe? = null
     private var connection: ServiceConnection? = null
     private var active = false
