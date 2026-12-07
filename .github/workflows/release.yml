@@ -33,8 +33,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v0.0.1 >/dev/null 2>&1; then
+          if gh release view v0.0.2 >/dev/null 2>&1; then
             echo "Foundation release already exists; leaving it unchanged."
           else
-            gh release create v0.0.1 Dashboard.apk Dashboard.apk.sha256 --target "$GITHUB_SHA" --title "Dashboard v0.0.1" --notes "Initial Hello World foundation. Installable debug-signed APK."
+            gh release create v0.0.2 Dashboard.apk Dashboard.apk.sha256 --target "$GITHUB_SHA" --title "Dashboard v0.0.2" --notes "Approved launcher icon and native opening animation; Hello World foundation. Installable debug-signed APK."
           fi
