@@ -3,12 +3,12 @@ package com.system.dashboard
 import java.time.Instant
 import java.time.ZoneId
 
-internal enum class Kind { ENTER, LEAVE, ON, OFF, RESET }
+internal enum class Kind { ENTER, LEAVE, STOP, ON, OFF, LOCK, UNLOCK, RESET }
 internal data class Event(val time: Long, val kind: Kind, val pkg: String = "", val activity: String = "")
-internal data class Totals(val daily: List<Long?>, val apps: Map<String, Long>, val sessions: Int?)
+internal data class Totals(val daily: List<Long?>, val apps: Map<String, Long>, val sessions: Int?, val active: Set<String> = emptySet())
 
 // Each interval is charged once to the device and once per distinct resumed app.
-internal class Timeline(private val bounds: List<Long>) {
+internal class Timeline(private val bounds: List<Long>, private val include: (String) -> Boolean = { true }) {
     private val active = mutableMapOf<String, MutableSet<String>>()
     private val daily = LongArray(bounds.size - 1)
     private val observed = BooleanArray(daily.size)
@@ -16,6 +16,7 @@ internal class Timeline(private val bounds: List<Long>) {
     private var sessions = 0
     private var incomplete = false
     private var screen: Boolean? = null
+    private var locked = false
     private var last: Long? = null
     private var day = 0
 
@@ -23,9 +24,9 @@ internal class Timeline(private val bounds: List<Long>) {
         var cursor = maxOf(last ?: end, bounds.first())
         while (cursor < minOf(end, bounds.last()) && day < daily.size) {
             val next = minOf(end, bounds[day + 1])
-            if (next > cursor && (screen == false || active.isNotEmpty())) {
+            if (next > cursor && (screen == false || locked || active.isNotEmpty())) {
                 observed[day] = true
-                if (screen != false) {
+                if (screen != false && !locked && active.isNotEmpty()) {
                     val duration = next - cursor
                     daily[day] += duration
                     active.keys.forEach { apps[it] = (apps[it] ?: 0L) + duration }
@@ -44,28 +45,33 @@ internal class Timeline(private val bounds: List<Long>) {
             if (active.isNotEmpty() && e.time >= bounds.first()) incomplete = true
             active.clear()
             screen = null
+            locked = false
         }
         advance(e.time)
         when (e.kind) {
-            Kind.ENTER -> if (e.pkg.isNotEmpty()) {
+            Kind.ENTER -> if (e.pkg.isNotEmpty() && include(e.pkg)) {
                 val set = active.getOrPut(e.pkg) { mutableSetOf() }
-                if (set.isEmpty() && screen != false && e.time >= bounds.first()) sessions++
+                if (set.isEmpty() && screen != false && !locked && e.time >= bounds.first()) sessions++
                 set.add(e.activity)
             }
-            Kind.LEAVE -> {
+            Kind.LEAVE, Kind.STOP -> {
                 val set = active[e.pkg]
-                if (set?.remove(e.activity) != true && e.time >= bounds.first()) incomplete = true
+                val removed = set?.remove(e.activity) == true
+                if (!removed && e.kind == Kind.LEAVE && include(e.pkg) && e.time >= bounds.first() && screen != false && !locked) incomplete = true
                 if (set?.isEmpty() == true) active.remove(e.pkg)
             }
-            Kind.OFF -> screen = false
+            Kind.OFF -> { screen = false; active.clear() }
             Kind.ON -> screen = true
-            Kind.RESET -> { active.clear(); screen = null }
+            Kind.LOCK -> { locked = true; active.clear() }
+            Kind.UNLOCK -> locked = false
+            Kind.RESET -> { active.clear(); screen = null; locked = false }
         }
     }
     fun finish(): Totals {
         advance(bounds.last())
         return Totals(daily.mapIndexed { i, value -> value.takeIf { observed[i] } }, apps.toMap(),
-            sessions.takeIf { !incomplete && observed.any { it } })
+            sessions.takeIf { !incomplete && observed.any { it } },
+            if (screen != false && !locked) active.keys.toSet() else emptySet())
     }
 }
 
