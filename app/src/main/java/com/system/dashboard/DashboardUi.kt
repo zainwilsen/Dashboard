@@ -108,6 +108,7 @@ private fun duration(ms: Long?): String {
 
 @Composable internal fun DashboardScreen(model: DashboardModel = viewModel()) {
     var hardware by rememberSaveable { mutableStateOf(true) }
+    var network by rememberSaveable { mutableStateOf(false) }
     var analyzer by rememberSaveable { mutableStateOf(false) }
     var paused by rememberSaveable { mutableStateOf(false) }
     var days by rememberSaveable { mutableIntStateOf(1) }
@@ -115,7 +116,8 @@ private fun duration(ms: Long?): String {
     var filter by rememberSaveable { mutableStateOf("All") }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val mode by model.advanced.state.collectAsState()
-    LaunchedEffect(lifecycle, hardware, paused, days) {
+    LaunchedEffect(lifecycle, hardware, network, paused, days) {
+        if (network) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             model.advanced.start()
             try {
@@ -126,17 +128,17 @@ private fun duration(ms: Long?): String {
             } finally { model.advanced.stop() }
         }
     }
-    LaunchedEffect(lifecycle, hardware, detailed, filter, mode) {
-        if (!hardware && detailed && filter != "Foreground" && mode == Mode.ADVANCED) {
+    LaunchedEffect(lifecycle, hardware, network, detailed, filter, mode) {
+        if (!network && !hardware && detailed && filter != "Foreground" && mode == Mode.ADVANCED) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { model.processLoop() }
         }
     }
-    LaunchedEffect(lifecycle, hardware, analyzer, paused, mode) {
-        if (hardware && analyzer && !paused && mode == Mode.ADVANCED) {
+    LaunchedEffect(lifecycle, hardware, network, analyzer, paused, mode) {
+        if (!network && hardware && analyzer && !paused && mode == Mode.ADVANCED) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { model.memoryLoop() }
         }
     }
-    androidx.activity.compose.BackHandler(enabled = hardware && analyzer) { analyzer = false }
+    androidx.activity.compose.BackHandler(enabled = !network && hardware && analyzer) { analyzer = false }
     Column(Modifier.fillMaxSize().background(paper).windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 14.dp)) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val title = @Composable { Text(buildAnnotatedString {
@@ -144,16 +146,18 @@ private fun duration(ms: Long?): String {
             }, fontWeight = FontWeight.ExtraBold, color = ink, fontSize = 34.sp, letterSpacing = (-1.5).sp) }
             val controls = @Composable {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (mode == Mode.CAN_REQUEST) Chip("Basic +", onClick = model.advanced::request)
-                    else Label(if (mode == Mode.ADVANCED) "Advanced" else "Basic")
-                    if (hardware) Chip(if (paused) "Resume" else "Pause") { paused = !paused }
+                    if (!network && mode == Mode.CAN_REQUEST) Chip("Basic +", onClick = model.advanced::request)
+                    else if (!network) Label(if (mode == Mode.ADVANCED) "Advanced" else "Basic")
+                    if (!network && hardware) Chip(if (paused) "Resume" else "Pause") { paused = !paused }
                 }
             }
             if (maxWidth.value < 350 * LocalDensity.current.fontScale) Column { title(); controls() }
             else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { title(); controls() }
         }
         Box(Modifier.weight(1f)) {
-            if (hardware) {
+            if (network) {
+                NetworkPage()
+            } else if (hardware) {
                 val h by model.hardware.collectAsState()
                 if (analyzer) {
                     val memory by model.memory.collectAsState()
@@ -167,10 +171,10 @@ private fun duration(ms: Long?): String {
             }
         }
         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp).background(ink, shape).padding(5.dp)) {
-            listOf("Hardware", "Screen time").forEachIndexed { i, s ->
-                val selected = hardware == (i == 0)
+            listOf("Hardware", "Screen time", "Network").forEachIndexed { i, s ->
+                val selected = i == (if (network) 2 else if (hardware) 0 else 1)
                 Box(Modifier.weight(1f).clip(shape).background(if (selected) gold else ink)
-                    .clickable(role = Role.Tab) { hardware = i == 0; analyzer = false }.semantics { this.selected = selected }
+                    .clickable(role = Role.Tab) { network = i == 2; hardware = i == 0; analyzer = false }.semantics { this.selected = selected }
                     .heightIn(min = 48.dp).padding(6.dp), contentAlignment = Alignment.Center) { Label(s, if (selected) ink else Color.White) }
             }
         }
@@ -392,5 +396,79 @@ private fun duration(ms: Long?): String {
                 Bar(row.kib.toDouble() / max, blue)
             }
         }
+    }
+}
+
+@Composable private fun NetworkPage() {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val scope = rememberCoroutineScope()
+    val engine = remember { NetworkTest() }
+    val preferences = remember { context.getSharedPreferences("network_test", android.content.Context.MODE_PRIVATE) }
+    var result by remember { mutableStateOf<NetworkResult?>(null) }
+    var last by remember { mutableStateOf(preferences.getString("last", null)) }
+    var ip by remember { mutableStateOf<String?>(null) }
+    var status by remember { mutableStateOf("") }
+    var active by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val busy = active != null
+    DisposableEffect(lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) active?.cancel()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer); active?.cancel() }
+    }
+    fun begin(test: Boolean) {
+        if (active != null || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        active = scope.launch {
+            status = if (test) "Connecting" else "Looking up IP"
+            try {
+                if (test) {
+                    result = null
+                    val value = engine.run { stage -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { status = stage } }
+                    result = value
+                    last = java.text.DateFormat.getDateTimeInstance().format(java.util.Date()) +
+                        "\nDownload " + fmt(value.down, " Mbps") + " · Upload " + fmt(value.up, " Mbps")
+                    preferences.edit().putString("last", last).apply()
+                } else {
+                    ip = null
+                    ip = engine.publicIp()
+                }
+                status = ""
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                status = "Cancelled"
+                throw e
+            } catch (_: Exception) {
+                status = "Network request failed. Check your connection and try again."
+            } finally { active = null }
+        }
+    }
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
+        item { Tile("Internet speed test", ink) { fg ->
+            Label("Measures throughput to your Cloudflare Worker.", fg)
+            Label("Up to 26 MiB of test data, plus network overhead. Wi-Fi or mobile data.", fg)
+            val value = result
+            if (value != null) {
+                Label("Download", fg)
+                Number(fmt(value.down, " Mbps"), gold)
+                Label(fmt(value.down / 8, " MB/s", 2), fg)
+                Label("Upload", fg)
+                Number(fmt(value.up, " Mbps"), gold)
+                Label(fmt(value.up / 8, " MB/s", 2), fg)
+                Label("HTTP latency ${fmt(value.ping, " ms")} · Jitter ${fmt(value.jitter, " ms")}", fg)
+                Label("Payload used · ${fmt(value.bytes / 1048576.0, " MiB")}", fg)
+                Label("Short single-connection estimate; not guaranteed maximum bandwidth.", fg)
+            }
+            if (busy) Chip("Cancel", true) { active?.cancel() } else Chip("Start test", true) { begin(true) }
+            if (status.isNotEmpty()) Label(status, fg)
+        } }
+        item { Tile("Public IP", Color.White) {
+            Text(ip ?: "—", color = ink, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            Label("Address observed by the test server; VPN or proxy may change it.")
+            if (!busy) Chip("Refresh IP", true) { begin(false) }
+        } }
+        last?.let { saved -> item { Tile("Last test", mauve) { Label(saved); Chip("Clear") {
+            preferences.edit().remove("last").apply(); last = null
+        } } } }
     }
 }
